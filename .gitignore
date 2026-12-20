@@ -1,0 +1,198 @@
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+
+# Linting
+.ruff_cache/
+
+# Logs
+logs/*
+!logs/.gitkeep
+
+# Data
+data/raw/*
+data/processed/*
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+
+# Generated artifacts
+artifacts/reports/*
+artifacts/evaluations/*
+!artifacts/reports/.gitkeep
+!artifacts/evaluations/.gitkeep
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Build
+build/
+dist/
+*.egg-info/
+```
+
+Create placeholder files:
+
+```powershell
+New-Item logs/.gitkeep -ItemType File -Force
+New-Item data/raw/.gitkeep -ItemType File -Force
+New-Item data/processed/.gitkeep -ItemType File -Force
+New-Item artifacts/reports/.gitkeep -ItemType File -Force
+New-Item artifacts/evaluations/.gitkeep -ItemType File -Force
+```
+
+## 5. Configuration management
+
+### File 5: `src/core/config.py`
+
+This is one of the most important files in the entire project.
+
+Instead of hardcoding settings throughout different modules, we will centralize configuration using Pydantic Settings.
+
+Features:
+- Environment variable loading.
+- `.env` support.
+- Type validation.
+- Development and production configurations.
+- Cached settings.
+- Secret management.
+
+<CodeBlock language="python" editable>
+"""Centralized application configuration."""
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Application settings loaded from environment variables."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    # Application
+    app_name: str = "Enterprise Multi-Agent AI Automation Platform"
+    app_version: str = "0.1.0"
+    app_env: Literal["development", "testing", "staging", "production"] = (
+        "development"
+    )
+    debug: bool = True
+
+    # API
+    api_v1_prefix: str = "/api/v1"
+
+    # Logging
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+    log_format: Literal["json", "console"] = "console"
+    log_dir: Path = Path("logs")
+    log_file: str = "application.log"
+
+    # CORS
+    cors_origins: list[str] = Field(
+        default_factory=lambda: [
+            "http://localhost:8501",
+            "http://127.0.0.1:8501",
+        ]
+    )
+
+    # Database
+    database_url: str = (
+        "postgresql+psycopg://postgres:postgres@localhost:5432/multiagent_db"
+    )
+
+    # Redis
+    redis_url: str = "redis://localhost:6379/0"
+
+    # LLM
+    llm_provider: Literal["groq", "openai"] = "groq"
+    llm_model: str = "openai/gpt-oss-120b"
+    llm_api_key: SecretStr | None = None
+
+    @field_validator("api_v1_prefix")
+    @classmethod
+    def validate_api_prefix(cls, value: str) -> str:
+        """Ensure API prefix starts with a slash."""
+        value = value.strip()
+
+        if not value.startswith("/"):
+            raise ValueError("API prefix must start with '/'")
+
+        if value == "/":
+            raise ValueError("API prefix cannot be just '/'")
+
+        return value.rstrip("/")
+
+    @field_validator("log_file")
+    @classmethod
+    def validate_log_file(cls, value: str) -> str:
+        """Prevent log file paths from escaping the log directory."""
+        if not value.strip():
+            raise ValueError("Log file cannot be empty")
+
+        if Path(value).name != value or value in {".", ".."}:
+            raise ValueError("Log file must be a filename, not a path")
+
+        return value
+
+    @field_validator("cors_origins")
+    @classmethod
+    def validate_cors_origins(cls, value: list[str]) -> list[str]:
+        """Validate configured CORS origins."""
+        cleaned = [origin.strip().rstrip("/") for origin in value]
+
+        if any(not origin for origin in cleaned):
+            raise ValueError("CORS origins cannot contain empty values")
+
+        return list(dict.fromkeys(cleaned))
+
+    @model_validator(mode="after")
+    def validate_environment(self) -> "Settings":
+        """Enforce safe production configuration."""
+        if self.app_env == "production":
+            if self.debug:
+                raise ValueError("DEBUG must be false in production")
+
+            if "*" in self.cors_origins:
+                raise ValueError(
+                    "Wildcard CORS origins are not allowed in production"
+                )
+
+        return self
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return cached application settings."""
+    return Settings()
